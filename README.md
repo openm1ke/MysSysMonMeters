@@ -10,7 +10,13 @@
 
 </div>
 
-Check CPU load, memory use and transfer rates without switching windows. MySysMon Meters sits next to the notification area and follows the taskbar as it moves.
+Monitor CPU load, RAM, dedicated video memory and network speeds directly in the Windows taskbar. In the layout above, the yellow ring shows VRAM usage. The green and orange lines track download and upload speeds.
+
+## Quick start
+
+1. [Build the EXE](#build-and-run) and launch `rust_taskbar_monitor.exe`. Look for the gauge icon in the notification area.
+2. Double-click the icon to open settings. For English, select **English** under **Язык / Language**.
+3. Choose the meters and check the live preview. Click **Save** to apply your layout or **Cancel** to keep the previous one.
 
 ## Pick a layout
 
@@ -24,15 +30,13 @@ Choose **gauge, pie chart, compact text, detailed text or history** separately f
 ## Customize your layout
 
 - **Labels** accept up to 16 UTF-16 units. Clear a field to hide the label. The gauge collapses to a single ring.
-- **Order** offers six layouts, or 24 with VRAM enabled. **Gaps** sets the spacing between successive visible blocks, from 0 to 20 scaled pixels.
+- **Order** offers six layouts, or 24 with VRAM enabled. The **Gaps** fields set the spacing between successive visible blocks, from 0 to 20 scaled pixels.
 - **Network** lets you follow the automatic IPv4 route, select an adapter by name or sum all active non-loopback interfaces. The tray tooltip identifies the selection. VPNs and virtual interfaces can count the same traffic twice in the total. The arrows stay fixed as the numbers change.
 - **VRAM** shows dedicated video memory on the hardware adapter with the largest dedicated capacity. Detailed text shows resident and total memory. Shared system memory is excluded. A dash means the driver did not provide the counters.
 
-![Four meters on the taskbar](docs/custom.png)
-
 ## Settings
 
-Double-click the tray gauge. To switch languages, choose **English** under **Язык / Language** and click **Save**. The language changes immediately in the dialog. Cancel discards the draft.
+For a compact layout, select **Gauge**, clear the labels and set the gaps to zero. To put the network first, choose **Net · CPU · RAM** in **Order** with VRAM disabled.
 
 ![Live settings preview in English](docs/settings-en.png)
 
