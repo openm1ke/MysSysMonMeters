@@ -1,9 +1,12 @@
 [package]
 name = "rust_taskbar_monitor"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_Security", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_Registry","Win32_UI_Controls_Dialogs"] }
+
+[build-dependencies]
+cc = "1.14.0"

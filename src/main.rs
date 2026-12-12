@@ -69,6 +69,15 @@ struct Settings {
     size: i32,
     interval: u64,
     colors: [Option<u32>; 4],
+    labels: [String; 2],
+    order: usize,
+    gaps: [i32; 2],
+    third_gap: i32,
+    adapter: String,
+    vram: bool,
+    gpu_mode: usize,
+    gpu_color: Option<u32>,
+    gpu_label: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -87,15 +96,58 @@ impl Default for Settings {
             size: 100,
             interval: 750,
             colors: [None; 4],
+            labels: ["CPU".into(), "RAM".into()],
+            order: 0,
+            gaps: [4, 4],
+            third_gap: 4,
+            adapter: String::new(),
+            vram: false,
+            gpu_mode: 0,
+            gpu_color: None,
+            gpu_label: "VRAM".into(),
         }
     }
 }
+const ORDERS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
 impl Settings {
+    fn order(&self) -> [usize; 4] {
+        let [a, b, c] = ORDERS[self.order % 6];
+        match self.order / 6 {
+            1 => [4, a, b, c],
+            2 => [a, 4, b, c],
+            3 => [a, b, 4, c],
+            _ => [a, b, c, 4],
+        }
+    }
+    fn gap(&self, pos: usize) -> i32 {
+        self.gaps
+            .get(pos)
+            .copied()
+            .unwrap_or(self.third_gap)
+            .clamp(0, 20)
+    }
+    fn label(&self, i: usize) -> &str {
+        if i == 4 {
+            &self.gpu_label
+        } else {
+            &self.labels[i]
+        }
+        .trim()
+    }
     fn tr<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
         if self.english { en } else { ru }
     }
     fn style(&self, i: usize) -> usize {
-        if i == 0 {
+        if i == 4 {
+            self.gpu_mode
+        } else if i == 0 {
             self.mode
         } else {
             self.ram_mode.unwrap_or(self.mode)
@@ -117,8 +169,8 @@ impl Settings {
             .and_then(|b| serde_json::from_slice(&b).map_err(log).ok())
             .unwrap_or_default()
     }
-    fn enabled(&self) -> [bool; 4] {
-        [self.cpu, self.ram, self.network, self.network]
+    fn enabled(&self) -> [bool; 5] {
+        [self.cpu, self.ram, self.network, self.network, self.vram]
     }
 }
 fn system_light() -> bool {
@@ -246,12 +298,12 @@ fn locate_bar(s: &Settings, bar: HWND) -> Result<Place, &'static str> {
         let width = if vertical {
             r.right - r.left
         } else {
-            scale(render::width(s))
+            render::width(s, dpi)
         };
         let height = if upper_row {
             (r.bottom - r.top) / 2
         } else if vertical {
-            scale(31) * render::rows(s)
+            render::vertical_height(s, dpi)
         } else {
             r.bottom - r.top
         };
@@ -306,12 +358,16 @@ impl App {
                 hIcon: icon(),
                 ..Default::default()
             };
-            for (dest, ch) in n
-                .szTip
-                .iter_mut()
-                .take(127)
-                .zip(self.stats.0.join("\n").encode_utf16())
-            {
+            let mut tip = self.stats.0[..4].join("\n");
+            if self.settings.vram {
+                tip.push_str(&format!("\n{}", self.stats.0[4]));
+            }
+            tip.push_str(&format!(
+                "\n{}",
+                self.stats
+                    .interface(&self.settings.adapter, self.settings.english)
+            ));
+            for (dest, ch) in n.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
                 *dest = ch
             }
             self.icon = Shell_NotifyIconW(op, &n) != 0
@@ -326,14 +382,28 @@ impl App {
             self.ticks = self.ticks.wrapping_add(1);
             let retry = self.ticks.is_multiple_of(20);
             let mut dirty = force;
-            while let Ok(data) = self.rx.try_recv() {
+            let mut devices_changed = false;
+            while let Ok(mut data) = self.rx.try_recv() {
+                data.select(&self.settings.adapter);
+                devices_changed |= data.3.gpu != self.stats.3.gpu
+                    || data
+                        .3
+                        .adapters
+                        .iter()
+                        .map(|a| (&a.key, &a.name, a.auto, a.up))
+                        .ne(self
+                            .stats
+                            .3
+                            .adapters
+                            .iter()
+                            .map(|a| (&a.key, &a.name, a.auto, a.up)));
                 dirty |= data != self.stats;
                 self.stats = data
             }
             if dirty {
                 let dialog = GetLastActivePopup(h);
                 if dialog != h && !dialog.is_null() {
-                    PostMessageW(dialog, WM_APP, 0, 0);
+                    PostMessageW(dialog, WM_APP, devices_changed as usize, 0);
                 }
             }
             if !self.icon && (force || retry) {
@@ -475,6 +545,7 @@ fn menu(h: HWND) {
                 (s.tr("Настройки…", "Settings…"), false),
                 (s.tr("Перечитать JSON", "Reload JSON"), false),
                 (s.tr("Выход", "Exit"), false),
+                ("VRAM", s.vram),
             ]
             .iter()
             .enumerate()
@@ -518,6 +589,7 @@ fn menu(h: HWND) {
                         1 => s.cpu ^= true,
                         2 => s.ram ^= true,
                         3 => s.network ^= true,
+                        12 => s.vram ^= true,
                         5 => s.pass ^= true,
                         7 => s.tray ^= true,
                         8 => s.secondary ^= true,

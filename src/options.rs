@@ -15,7 +15,11 @@ pub fn open(h: HWND) {
         ) {
             1 => APP.with_borrow_mut(|a| {
                 if let Some(app) = a {
-                    app.settings = DRAFT.with_borrow(Clone::clone);
+                    let draft = DRAFT.with_borrow(Clone::clone);
+                    if app.settings.adapter != draft.adapter {
+                        app.stats.select(&draft.adapter);
+                    }
+                    app.settings = draft;
                     app.settings.save();
                     app.update(h, true)
                 }
@@ -35,7 +39,14 @@ fn fill(dc: HDC, r: RECT, c: u32) {
 fn preview(item: &DRAWITEMSTRUCT, s: &Settings, light: bool) {
     let dc = item.hDC;
     let r = item.rcItem;
-    let v = APP.with_borrow(|a| a.as_ref().unwrap().stats.clone());
+    let v = APP.with_borrow(|a| {
+        let a = a.as_ref().unwrap();
+        let mut v = a.stats.clone();
+        if a.settings.adapter != s.adapter {
+            v.select(&s.adapter);
+        }
+        v
+    });
     unsafe {
         let w = r.right;
         let h = r.bottom;
@@ -43,15 +54,17 @@ fn preview(item: &DRAWITEMSTRUCT, s: &Settings, light: bool) {
         let bmp = CreateCompatibleBitmap(dc, w, h);
         let old = SelectObject(mem, bmp);
         fill(mem, r, if light { 0xEDEDED } else { 0x241F1D });
-        if render::width(s) > 0 {
+        if s.enabled().contains(&true) {
             let placement = locate(s).ok().filter(|p| !p.vertical);
-            let dpi = placement
-                .map_or_else(
-                    || s.scaled(GetDpiForWindow(item.hwndItem) as i32),
-                    |p| p.dpi,
-                )
-                .min((w - 10) * 96 / render::width(s));
-            let width = render::width(s) * dpi / 96;
+            let mut dpi = placement.map_or_else(
+                || s.scaled(GetDpiForWindow(item.hwndItem) as i32),
+                |p| p.dpi,
+            );
+            let mut width = render::width(s, dpi);
+            while width > w - 10 && dpi > 20 {
+                dpi = (dpi * (w - 10) / width).max(20);
+                width = render::width(s, dpi);
+            }
             let height = placement.map_or(32 * dpi / 96, |p| p.height).min(h);
             render::draw(
                 render::Surface {
@@ -103,7 +116,7 @@ fn paint(item: &DRAWITEMSTRUCT) {
     if item.CtlID == 300 {
         return preview(item, &s, light);
     }
-    if !(320..=323).contains(&item.CtlID) {
+    if !(320..=324).contains(&item.CtlID) {
         return;
     }
     let i = (item.CtlID - 320) as usize;
@@ -141,6 +154,7 @@ fn paint(item: &DRAWITEMSTRUCT) {
                     "RAM",
                     s.tr("Приём", "Download"),
                     s.tr("Отдача", "Upload"),
+                    "VRAM",
                 ][i],
             )
             .as_ptr(),
@@ -166,10 +180,61 @@ fn choose(h: HWND, i: usize) {
         ..Default::default()
     };
     if unsafe { ChooseColorW(&mut data) } != 0 {
-        DRAFT.with_borrow_mut(|s| s.colors[i] = Some(data.rgbResult))
+        DRAFT.with_borrow_mut(|s| {
+            if i == 4 {
+                s.gpu_color = Some(data.rgbResult)
+            } else {
+                s.colors[i] = Some(data.rgbResult)
+            }
+        })
     }
 }
 const SIZES: [i32; 5] = [80, 90, 100, 110, 125];
+thread_local! {static ADAPTERS:RefCell<Vec<String>>=const{RefCell::new(Vec::new())};}
+fn devices(h: HWND, s: &Settings) {
+    let data = APP.with_borrow(|a| a.as_ref().unwrap().stats.clone());
+    let mut entries = vec![
+        (
+            String::new(),
+            format!(
+                "{} · {}",
+                s.tr("Авто", "Auto"),
+                data.interface("", s.english)
+            ),
+        ),
+        ("*".into(), data.interface("*", s.english)),
+    ];
+    for a in &data.3.adapters {
+        let suffix = if a.up {
+            ""
+        } else {
+            s.tr(" (отключён)", " (offline)")
+        };
+        entries.push((a.key.clone(), format!("{}{suffix}", a.name)));
+    }
+    if !entries.iter().any(|(key, _)| key == &s.adapter) {
+        entries.push((s.adapter.clone(), s.tr("Недоступен", "Unavailable").into()));
+    }
+    let keys = entries
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect::<Vec<_>>();
+    let selected = keys.iter().position(|key| key == &s.adapter).unwrap_or(0);
+    ADAPTERS.set(keys);
+    unsafe {
+        SendDlgItemMessageW(h, 350, CB_RESETCONTENT, 0, 0);
+        for (_, label) in entries {
+            SendDlgItemMessageW(h, 350, CB_ADDSTRING, 0, wide(&label).as_ptr() as _);
+        }
+        SendDlgItemMessageW(h, 350, CB_SETCURSEL, selected, 0);
+        let gpu = if data.3.gpu.is_empty() {
+            s.tr("VRAM недоступна", "VRAM unavailable")
+        } else {
+            &data.3.gpu
+        };
+        SetDlgItemTextW(h, 410, wide(gpu).as_ptr());
+    }
+}
 fn translate(h: HWND, s: &Settings) {
     unsafe {
         SetWindowTextW(
@@ -186,6 +251,11 @@ fn translate(h: HWND, s: &Settings) {
             (402, "Размер", "Size"),
             (403, "Язык / Language", "Language / Язык"),
             (404, "Цвета показателей", "Meter colors"),
+            (405, "Подпись CPU", "CPU label"),
+            (406, "Подпись RAM", "RAM label"),
+            (409, "Подпись VRAM", "VRAM label"),
+            (407, "Порядок", "Order"),
+            (408, "Отступы", "Gaps"),
             (312, "Сеть", "Network"),
             (313, "График приёма", "Download graph"),
             (314, "График отдачи", "Upload graph"),
@@ -197,7 +267,29 @@ fn translate(h: HWND, s: &Settings) {
         ] {
             SetDlgItemTextW(h, id, wide(s.tr(ru, en)).as_ptr());
         }
-        for (i, id) in [301, 303].into_iter().enumerate() {
+        devices(h, s);
+        let names = ["CPU", "RAM", s.tr("Сеть", "Net"), "", "VRAM"];
+        SendDlgItemMessageW(h, 306, CB_RESETCONTENT, 0, 0);
+        for n in 0..if s.vram { 24 } else { 6 } {
+            let mut tmp = s.clone();
+            tmp.order = n;
+            let title = tmp
+                .order()
+                .into_iter()
+                .filter(|i| *i != 4 || s.vram)
+                .map(|i| names[i])
+                .collect::<Vec<_>>()
+                .join(" · ");
+            SendDlgItemMessageW(h, 306, CB_ADDSTRING, 0, wide(&title).as_ptr() as _);
+        }
+        SendDlgItemMessageW(
+            h,
+            306,
+            CB_SETCURSEL,
+            s.order % if s.vram { 24 } else { 6 },
+            0,
+        );
+        for (i, id) in [(0, 301), (1, 303), (4, 351)] {
             SendDlgItemMessageW(h, id, CB_RESETCONTENT, 0, 0);
             for (ru, en) in [
                 ("Кольцо", "Gauge"),
@@ -236,6 +328,21 @@ extern "system" fn dialog(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
                 SendMessageW(h, WM_SETICON, 0, icon() as _);
                 let s = DRAFT.with_borrow(Clone::clone);
                 translate(h, &s);
+                for i in 0..3 {
+                    let id = 340 + i as i32;
+                    SendDlgItemMessageW(h, id, 0xC5, 16, 0); // EM_SETLIMITTEXT
+                    SetDlgItemTextW(h, id, wide(s.label([0, 1, 4][i])).as_ptr());
+                    for gap in 0..=20 {
+                        SendDlgItemMessageW(
+                            h,
+                            307 + i as i32,
+                            CB_ADDSTRING,
+                            0,
+                            wide(&gap.to_string()).as_ptr() as _,
+                        );
+                    }
+                    SendDlgItemMessageW(h, 307 + i as i32, CB_SETCURSEL, s.gap(i) as usize, 0);
+                }
                 for n in SIZES {
                     SendDlgItemMessageW(
                         h,
@@ -256,7 +363,7 @@ extern "system" fn dialog(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
                     SendDlgItemMessageW(h, 305, CB_ADDSTRING, 0, wide(lang).as_ptr() as _);
                 }
                 SendDlgItemMessageW(h, 305, CB_SETCURSEL, s.english as usize, 0);
-                for (i, on) in [s.cpu, s.ram, s.network, s.charts[0], s.charts[1]]
+                for (i, on) in [s.cpu, s.ram, s.network, s.charts[0], s.charts[1], s.vram]
                     .into_iter()
                     .enumerate()
                 {
@@ -264,6 +371,9 @@ extern "system" fn dialog(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
                 }
             }
             WM_APP => {
+                if wp == 1 {
+                    devices(h, &DRAFT.with_borrow(Clone::clone));
+                }
                 InvalidateRect(GetDlgItem(h, 300), null_mut(), 0);
             }
             WM_DRAWITEM if lp != 0 => paint(&*(lp as *const DRAWITEMSTRUCT)),
@@ -277,7 +387,20 @@ extern "system" fn dialog(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
                         EndDialog(h, id as _);
                         return 1;
                     }
-                    301..=305 if wp >> 16 == 1 => {
+                    340..=342 if wp >> 16 == 0x300 => {
+                        // EN_CHANGE
+                        let mut buf = [0u16; 17];
+                        let len = GetDlgItemTextW(h, id, buf.as_mut_ptr(), 17);
+                        DRAFT.with_borrow_mut(|s| {
+                            let text = String::from_utf16_lossy(&buf[..len as usize]);
+                            if id == 342 {
+                                s.gpu_label = text
+                            } else {
+                                s.labels[(id - 340) as usize] = text
+                            }
+                        });
+                    }
+                    301..=309 | 350 | 351 if wp >> 16 == 1 => {
                         let n = SendDlgItemMessageW(h, id, CB_GETCURSEL, 0, 0) as usize;
                         DRAFT.with_borrow_mut(|s| match id {
                             301 => {
@@ -295,26 +418,42 @@ extern "system" fn dialog(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
                                     s.size = *t
                                 }
                             }
-                            _ => s.english = n == 1,
+                            305 => s.english = n == 1,
+                            306 => s.order = n.min(23),
+                            309 => s.third_gap = n.min(20) as i32,
+                            350 => ADAPTERS.with_borrow(|keys| {
+                                if let Some(key) = keys.get(n) {
+                                    s.adapter = key.clone()
+                                }
+                            }),
+                            351 => s.gpu_mode = n.min(4),
+                            _ => s.gaps[(id - 307) as usize] = n.min(20) as i32,
                         });
                         if id == 305 {
                             translate(h, &DRAFT.with_borrow(Clone::clone));
                         }
                     }
-                    310..=314 => {
+                    310..=315 => {
                         let on = SendDlgItemMessageW(h, id, BM_GETCHECK, 0, 0) == 1;
                         DRAFT.with_borrow_mut(|s| match id {
                             310 => s.cpu = on,
                             311 => s.ram = on,
                             312 => s.network = on,
+                            315 => s.vram = on,
                             _ => s.charts[(id - 313) as usize] = on,
                         });
+                        if id == 315 {
+                            translate(h, &DRAFT.with_borrow(Clone::clone));
+                        }
                     }
-                    320..=323 => choose(h, (id - 320) as usize),
-                    330 => DRAFT.with_borrow_mut(|s| s.colors = [None; 4]),
+                    320..=324 => choose(h, (id - 320) as usize),
+                    330 => DRAFT.with_borrow_mut(|s| {
+                        s.colors = [None; 4];
+                        s.gpu_color = None;
+                    }),
                     _ => return 0,
                 }
-                for n in [300, 320, 321, 322, 323] {
+                for n in [300, 320, 321, 322, 323, 324] {
                     InvalidateRect(GetDlgItem(h, n), null_mut(), 0);
                 }
             }

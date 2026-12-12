@@ -6,8 +6,72 @@ use windows_sys::Win32::{
 };
 
 #[derive(Default, Clone, PartialEq)]
-pub struct Stats(pub [String; 4], pub [u32; 2], pub History);
-pub type History = [[u64; 32]; 4];
+pub struct Stats(pub [String; 5], pub [u32; 5], pub History, pub Devices);
+#[derive(Default, Clone, PartialEq)]
+pub struct Devices {
+    pub adapters: Vec<Adapter>,
+    pub gpu: String,
+}
+#[derive(Default, Clone, PartialEq)]
+pub struct Adapter {
+    pub key: String,
+    pub name: String,
+    pub auto: bool,
+    pub up: bool,
+    history: [[u64; 32]; 2],
+    sample: Sample,
+}
+impl Stats {
+    pub fn select(&mut self, key: &str) {
+        let mut totals = [[0u64; 32]; 2];
+        for adapter in &self.3.adapters {
+            if !adapter.up
+                || !(match key {
+                    "" => adapter.auto,
+                    "*" => true,
+                    _ => adapter.key == key,
+                })
+            {
+                continue;
+            }
+            for (dst, src) in totals
+                .iter_mut()
+                .flatten()
+                .zip(adapter.history.iter().flatten())
+            {
+                *dst = dst.saturating_add(*src);
+            }
+        }
+        self.2[2..4].copy_from_slice(&totals);
+        self.0[2] = format!("↓ {}/s", bytes(totals[0][31]));
+        self.0[3] = format!("↑ {}/s", bytes(totals[1][31]));
+    }
+    pub fn interface(&self, key: &str, en: bool) -> String {
+        if key == "*" {
+            return if en {
+                "All interfaces"
+            } else {
+                "Все интерфейсы"
+            }
+            .into();
+        }
+        self.3
+            .adapters
+            .iter()
+            .find(|a| if key.is_empty() { a.auto } else { a.key == key })
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| {
+                if en {
+                    "Unavailable"
+                } else {
+                    "Недоступен"
+                }
+                .into()
+            })
+    }
+}
+
+pub type History = [[u64; 32]; 5];
 use std::sync::atomic::{AtomicU64, Ordering};
 static DELAY: AtomicU64 = AtomicU64::new(750);
 pub fn set_interval(ms: u64) {
@@ -48,17 +112,137 @@ fn rate(old: Option<Sample>, new: Option<Sample>, seconds: f64) -> (u64, u64) {
         _ => (0, 0),
     }
 }
-fn network() -> Option<Sample> {
+fn name(buf: &[u16]) -> String {
+    String::from_utf16_lossy(&buf[..buf.iter().position(|v| *v == 0).unwrap_or(buf.len())])
+}
+fn network(old: &[Adapter], seconds: f64) -> Vec<Adapter> {
     unsafe {
         let mut index = 0;
-        if GetBestInterface(u32::from_ne_bytes([8, 8, 8, 8]), &mut index) != 0 {
+        GetBestInterface(u32::from_ne_bytes([8, 8, 8, 8]), &mut index);
+        let mut table = std::ptr::null_mut();
+        if GetIfTable2(&mut table) != 0 {
+            return Vec::new();
+        }
+        let rows = std::slice::from_raw_parts(
+            std::ptr::addr_of!((*table).Table).cast::<MIB_IF_ROW2>(),
+            (*table).NumEntries as usize,
+        );
+        let mut list: Vec<_> = rows
+            .iter()
+            .filter(|row| row.Type != 24)
+            .map(|row| {
+                let g = row.InterfaceGuid;
+                let key = format!(
+                    "{:08x}{:04x}{:04x}{:016x}",
+                    g.data1,
+                    g.data2,
+                    g.data3,
+                    u64::from_be_bytes(g.data4)
+                );
+                let sample = (row.InterfaceIndex, row.InOctets, row.OutOctets);
+                let up = row.OperStatus == 1;
+                let prev = old.iter().find(|a| a.key == key && a.up && up);
+                let (d, u) = rate(prev.map(|a| a.sample), Some(sample), seconds);
+                let mut history = prev.map(|a| a.history).unwrap_or_default();
+                for (series, value) in history.iter_mut().zip([d, u]) {
+                    series.rotate_left(1);
+                    series[31] = value;
+                }
+                Adapter {
+                    key,
+                    name: name(&row.Alias),
+                    auto: row.InterfaceIndex == index,
+                    up,
+                    history,
+                    sample,
+                }
+            })
+            .collect();
+        FreeMibTable(table.cast());
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        list
+    }
+}
+use windows_sys::Win32::Foundation::LUID;
+unsafe extern "C" {
+    fn meter_gpu(id: *mut LUID, capacity: *mut u64, name: *mut u16) -> bool;
+    fn meter_resident(id: LUID, used: *mut u64) -> bool;
+}
+#[derive(Default)]
+struct Gpu {
+    id: LUID,
+    capacity: u64,
+    title: String,
+}
+impl Gpu {
+    fn detect() -> Self {
+        let mut card = Self::default();
+        let mut buf = [0; 128];
+        if unsafe { meter_gpu(&mut card.id, &mut card.capacity, buf.as_mut_ptr()) } {
+            card.title = name(&buf)
+        }
+        card
+    }
+    fn read(&self) -> Option<(String, u32)> {
+        let mut used = 0;
+        if self.capacity == 0 || !unsafe { meter_resident(self.id, &mut used) } {
             return None;
         }
-        let mut row = MIB_IF_ROW2 {
-            InterfaceIndex: index,
-            ..Default::default()
+        let (unit, div) = if self.capacity < 1 << 30 {
+            ("MB", 1048576.)
+        } else {
+            ("GB", 1073741824.)
         };
-        (GetIfEntry2(&mut row) == 0).then_some((index, row.InOctets, row.OutOctets))
+        let a = used as f64 / div;
+        let b = self.capacity as f64 / div;
+        let text = if unit == "MB" {
+            format!("VRAM {a:.0}/{b:.0} MB")
+        } else {
+            format!("VRAM {a:.1}/{b:.1} GB")
+        };
+        Some((
+            text,
+            (100. * used as f64 / self.capacity as f64)
+                .round()
+                .min(100.) as u32,
+        ))
+    }
+}
+#[test]
+fn gpu_probe() {
+    let card = Gpu::detect();
+    if let Some((text, pct)) = card.read() {
+        assert!(card.capacity > 0 && pct <= 100 && text.starts_with("VRAM "));
+    }
+    assert!(Gpu::default().read().is_none());
+}
+#[test]
+fn adapter_choices() {
+    let mut stats = Stats::default();
+    stats.3.adapters = vec![
+        Adapter {
+            key: "wifi".into(),
+            auto: true,
+            up: true,
+            history: [[10; 32], [1; 32]],
+            ..Default::default()
+        },
+        Adapter {
+            key: "lan".into(),
+            up: true,
+            history: [[20; 32], [2; 32]],
+            ..Default::default()
+        },
+        Adapter {
+            key: "offline".into(),
+            history: [[70; 32]; 2],
+            ..Default::default()
+        },
+    ];
+    for (key, expected) in [("", 10), ("*", 30), ("lan", 20), ("absent", 0)] {
+        stats.select(key);
+        assert_eq!(stats.2[2], [expected; 32]);
+        assert_eq!(stats.2[3], [expected / 10; 32]);
     }
 }
 fn times() -> Option<(u64, u64)> {
@@ -72,12 +256,14 @@ fn times() -> Option<(u64, u64)> {
 pub fn collect(tx: SyncSender<Stats>) {
     let mut history: History = Default::default();
     let mut last = times();
-    let mut net = network();
+    let mut net = network(&[], 1.);
+    let mut card = Gpu::detect();
+    let mut detected = Instant::now();
     let mut at = Instant::now();
     loop {
         thread::sleep(Duration::from_millis(DELAY.load(Ordering::Relaxed)));
         let now = times();
-        let mut percent = [0; 2];
+        let mut percent = [0; 5];
         let load = match (last, now) {
             (Some((i, t)), Some((j, u))) => {
                 let total = u.saturating_sub(t);
@@ -100,28 +286,27 @@ pub fn collect(tx: SyncSender<Stats>) {
         } else {
             "RAM —".into()
         };
-        let next = network();
-        let (down, up) = rate(net, next, at.elapsed().as_secs_f64());
+        net = network(&net, at.elapsed().as_secs_f64());
         at = Instant::now();
-        net = next;
-        for (series, value) in
-            history
-                .iter_mut()
-                .zip([percent[0] as u64, percent[1] as u64, down, up])
-        {
-            series.rotate_left(1);
-            series[31] = value;
+        if detected.elapsed().as_secs() >= 30 {
+            card = Gpu::detect();
+            detected = Instant::now();
+        }
+        let (gpu, pct) = card.read().unwrap_or_else(|| ("VRAM —".into(), 0));
+        percent[4] = pct;
+        for i in [0, 1, 4] {
+            history[i].rotate_left(1);
+            history[i][31] = u64::from(percent[i]);
         }
         if tx
             .send(Stats(
-                [
-                    load,
-                    memory,
-                    format!("↓ {}/s", bytes(down)),
-                    format!("↑ {}/s", bytes(up)),
-                ],
+                [load, memory, String::new(), String::new(), gpu],
                 percent,
                 history,
+                Devices {
+                    adapters: net.clone(),
+                    gpu: card.title.clone(),
+                },
             ))
             .is_err()
         {

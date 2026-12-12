@@ -54,6 +54,13 @@ fn icon() -> Vec<u8> {
     head
 }
 fn main() {
+    println!("cargo:rerun-if-changed=src/gpu.cpp");
+    cc::Build::new()
+        .cpp(true)
+        .file("src/gpu.cpp")
+        .compile("gpu");
+    println!("cargo:rustc-link-lib=dxgi");
+    println!("cargo:rustc-link-lib=gdi32");
     println!("cargo:rerun-if-changed=meters.rc");
     println!("cargo:rerun-if-changed=app.manifest");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());

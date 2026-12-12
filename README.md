@@ -6,7 +6,7 @@
 
 [Русский](README.ru.md) · **English**
 
-![Taskbar with CPU history, RAM gauge and network graphs](docs/history.png)
+![Taskbar with VRAM, CPU, RAM and network graphs](docs/custom.png)
 
 </div>
 
@@ -16,10 +16,19 @@ Check CPU load, memory use and transfer rates without switching windows. MySysMo
 
 | Layout | Live taskbar capture |
 | --- | --- |
-| Two gauges and transfer rates | ![Gauges](docs/gauge.png) |
-| CPU history, RAM gauge and network history | ![History](docs/history.png) |
+| Compact CPU, RAM pie and network graphs | ![Compact layout](docs/gauge.png) |
+| Custom labels and network history | ![History](docs/history.png) |
 
-Choose **gauge, pie chart, compact text, detailed text or history** separately for CPU and RAM. Detailed RAM shows used and total memory. Enable download and upload graphs independently. Each graph holds 32 samples, about 24 seconds at the default 750 ms interval. CPU and RAM use a 0–100% scale. Each network graph scales to its own recent peak.
+Choose **gauge, pie chart, compact text, detailed text or history** separately for CPU, RAM and VRAM. Detailed RAM shows used and total memory. Enable download and upload graphs independently. Each graph holds 32 samples, about 24 seconds at the default 750 ms interval. CPU, RAM and VRAM use a 0–100% scale. Each network graph scales to its own recent peak.
+
+## Customize your layout
+
+- **Labels** accept up to 16 UTF-16 units. Clear a field to hide the label. The gauge collapses to a single ring.
+- **Order** offers six layouts, or 24 with VRAM enabled. **Gaps** sets the spacing between successive visible blocks, from 0 to 20 scaled pixels.
+- **Network** lets you follow the automatic IPv4 route, select an adapter by name or sum all active non-loopback interfaces. The tray tooltip identifies the selection. VPNs and virtual interfaces can count the same traffic twice in the total. The arrows stay fixed as the numbers change.
+- **VRAM** shows dedicated video memory on the hardware adapter with the largest dedicated capacity. Detailed text shows resident and total memory. Shared system memory is excluded. A dash means the driver did not provide the counters.
+
+![Four meters on the taskbar](docs/custom.png)
 
 ## Settings
 
@@ -47,7 +56,7 @@ The icon and dialog are embedded. You can copy the EXE alone. Exit the running i
 
 The app is a separate process with a transparent, per-pixel alpha window. It tracks Explorer without injecting a DLL. The overlay reserves no space, so crowded taskbars can overlap it. It hides for fullscreen windows and retries when Explorer is unavailable. The tray tooltip shows the latest readings.
 
-Traffic uses the interface selected by the IPv4 routing table. A VPN may change that selection. Samples stay in memory. Settings and diagnostics are local.
+A small C++ bridge reads DXGI adapter information and WDDM memory segment statistics. The rest of the application runs in Rust. Samples stay in memory. Settings and diagnostics are local.
 
 | File | Location |
 | --- | --- |
