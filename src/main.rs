@@ -246,10 +246,14 @@ fn locate(s: &Settings) -> Result<Place, &'static str> {
             },
             null_mut(),
         );
-        locate_bar(s, bar)
+        locate_bar(s, bar, fullscreen)
     }
 }
-fn locate_bar(s: &Settings, bar: HWND) -> Result<Place, &'static str> {
+fn locate_bar(
+    s: &Settings,
+    bar: HWND,
+    is_fullscreen: impl FnOnce(RECT, HWND) -> bool,
+) -> Result<Place, &'static str> {
     unsafe {
         let r = rect(bar).ok_or("taskbar unavailable")?;
         let tray = FindWindowExW(bar, null_mut(), w!("TrayNotifyWnd"), null_mut());
@@ -279,7 +283,7 @@ fn locate_bar(s: &Settings, bar: HWND) -> Result<Place, &'static str> {
         {
             return Err("auto-hidden");
         }
-        if fullscreen(m, bar) {
+        if is_fullscreen(m, bar) {
             return Err("fullscreen");
         }
         let mut dx = 0;
@@ -751,7 +755,7 @@ mod tests {
     #[test]
     fn unavailable_taskbar() {
         assert_eq!(
-            locate_bar(&Settings::default(), null_mut()),
+            locate_bar(&Settings::default(), null_mut(), fullscreen),
             Err("taskbar unavailable")
         );
     }
@@ -788,7 +792,7 @@ mod tests {
             let mut previous = 0;
             for offset in [900, 800] {
                 let bar = make();
-                assert!(locate_bar(&s, bar).is_err());
+                assert!(locate_bar(&s, bar, |_, _| false).is_err());
                 let tray = CreateWindowExW(
                     0,
                     class.lpszClassName,
@@ -804,12 +808,13 @@ mod tests {
                     null_mut(),
                 );
                 assert!(!tray.is_null());
-                let p = locate_bar(&s, bar).unwrap();
+                assert_eq!(locate_bar(&s, bar, |_, _| true), Err("fullscreen"));
+                let p = locate_bar(&s, bar, |_, _| false).unwrap();
                 assert_ne!(previous, p.bar);
                 previous = p.bar;
                 assert!(p.x + p.width <= offset);
                 DestroyWindow(bar);
-                assert!(locate_bar(&s, bar).is_err());
+                assert!(locate_bar(&s, bar, |_, _| false).is_err());
             }
             UnregisterClassW(class.lpszClassName, class.hInstance);
         }

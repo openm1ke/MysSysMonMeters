@@ -2,7 +2,7 @@
 
 # MySysMon Meters
 
-**Windows 10 x64 · Rust · Native Win32**
+**Windows 10 / 11 · x86 / x64 / ARM64 · Rust · Native Win32**
 
 [Русский](README.ru.md) · **English**
 
@@ -14,7 +14,11 @@ Monitor CPU load, RAM, dedicated video memory and network speeds directly in the
 
 ## Quick start
 
-1. [Build the EXE](#build-and-run) and launch `rust_taskbar_monitor.exe`. Look for the gauge icon in the notification area.
+[**Download the latest release**](https://github.com/openm1ke/MysSysMonMeters/releases/latest)
+
+Choose **x64** for most Intel or AMD PCs, **x86** for 32-bit Windows 10, or **arm64** for Windows on Arm. Target OS is Windows 10 version 1809 or later, including Windows 11. Exit any running instance first.
+
+1. Run **Setup.exe** to install for your account or extract **Portable.zip** to a writable folder and run `rust_taskbar_monitor.exe`. The portable build uses a local `data` folder while `portable.flag` is next to the executable.
 2. Double-click the icon to open settings. For English, select **English** under **Язык / Language**.
 3. Choose the meters and check the live preview. Click **Save** to apply your layout or **Cancel** to keep the previous one.
 
@@ -78,3 +82,7 @@ cargo test
 ```
 
 The window discovery test briefly creates temporary Win32 windows on an interactive desktop.
+
+## Publishing
+
+Push a tag matching Cargo.toml, such as `v0.4.0`. The Windows release workflow tests the project, builds three MSVC targets and packages them with Inno Setup 6.3+. Only version tags publish a release. Pushes to main and manual branch runs produce test artifacts. Verify downloaded files against SHA256SUMS.txt.

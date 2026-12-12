@@ -32,7 +32,7 @@ $files = foreach ($arch in $Architectures) {
   Compress-Archive -LiteralPath $exe,$flag -DestinationPath $zip -Force
   Get-Item $zip
   if (!$PortableOnly) {
-    $icon = (Get-ChildItem "$dir/build/rust_taskbar_monitor-*/out/meters.ico" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+    $icon = (Get-ChildItem -LiteralPath $dir -Recurse -File -Filter meters.ico | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
     if (!$icon) { throw 'Application icon missing' }
     & $iscc /Qp "/DVersion=$version" "/DArch=$arch" "/DAllowed=$allowed" "/DBinary=$exe" "/DOutput=$out" "/DIcon=$icon" packaging/setup.iss | Out-Host
     $setup = Get-Item "$out/$base-Setup.exe"
