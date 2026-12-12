@@ -1,0 +1,70 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Rust MSVC
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add i686-pc-windows-msvc x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+      - name: Test on Windows
+        run: cargo test --locked
+      - name: Build and verify portable archives and installers
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { '' }
+          ./packaging/build.ps1 -Tag $tag
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/dist-*/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - name: Check assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -name SHA256SUMS.txt -print -quit | grep -q .
+          cd "$(dirname "$(find . -name SHA256SUMS.txt -print -quit)")"
+          test "$(wc -l < SHA256SUMS.txt)" -eq 6
+          sha256sum --check SHA256SUMS.txt
+          for arch in x86 x64 arm64; do
+            base="MySysMonMeters-${TAG#v}-$arch"
+            test -s "$base-Setup.exe"
+            unzip -t "$base-Portable.zip"
+          done
+          gh release create "$TAG" --verify-tag --title "MySysMon Meters $TAG" \
+            --notes-file "$GITHUB_WORKSPACE/packaging/release.md" \
+            ./*-Portable.zip ./*-Setup.exe SHA256SUMS.txt

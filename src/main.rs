@@ -33,7 +33,19 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 fn path(var: &str, file: &str) -> PathBuf {
-    let dir = PathBuf::from(std::env::var_os(var).unwrap_or_default()).join("RustTaskbarMonitor");
+    static PORTABLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = PORTABLE
+        .get_or_init(|| {
+            let folder = std::env::current_exe().ok()?.parent()?.to_path_buf();
+            folder
+                .join("portable.flag")
+                .is_file()
+                .then(|| folder.join("data"))
+        })
+        .clone()
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os(var).unwrap_or_default()).join("RustTaskbarMonitor")
+        });
     let _ = fs::create_dir_all(&dir);
     dir.join(file)
 }
@@ -367,9 +379,12 @@ impl App {
                 self.stats
                     .interface(&self.settings.adapter, self.settings.english)
             ));
-            for (dest, ch) in n.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
+            // NOTIFYICONDATAW is packed on x86.
+            let mut tooltip = [0u16; 128];
+            for (dest, ch) in tooltip.iter_mut().take(127).zip(tip.encode_utf16()) {
                 *dest = ch
             }
+            n.szTip = tooltip;
             self.icon = Shell_NotifyIconW(op, &n) != 0
                 || (op == NIM_ADD && Shell_NotifyIconW(NIM_MODIFY, &n) != 0);
             if !self.icon && op != NIM_DELETE {
